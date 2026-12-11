@@ -37,7 +37,8 @@
 #define SUBSCRIBE_FIXED_HEADER_FLAG         0x2
 #define UNSUBSCRIBE_FIXED_HEADER_FLAG       0x2
 
-#define MAX_SEND_SIZE                       0xFFFFFF7F // 268435455
+// Largest Remaining Length MQTT allows: 268435455, encoded on the wire as 0xFF, 0xFF, 0xFF, 0x7F.
+#define MAX_SEND_SIZE                       0x0FFFFFFF
 
 // This captures the maximum packet size for 3 digits.
 // If it's above this value then we bail out of the loop
@@ -340,38 +341,47 @@ static int constructFixedHeader(BUFFER_HANDLE ctrlPacket, CONTROL_PACKET_TYPE pa
     uint8_t remainSize[4] ={ 0 };
     size_t index = 0;
 
-    // Calculate the length of packet
-    do
+    /* Codes_SRS_MQTT_CODEC_07_038: [ If the Remaining Length of the packet is greater than MAX_SEND_SIZE (268435455) then constructFixedHeader shall fail without encoding it. ] */
+    if (packetLen > MAX_SEND_SIZE)
     {
-        uint8_t encode = packetLen % 128;
-        packetLen /= 128;
-        // if there are more data to encode, set the top bit of this byte
-        if (packetLen > 0)
-        {
-            encode |= NEXT_128_CHUNK;
-        }
-        remainSize[index++] = encode;
-    } while (packetLen > 0);
-
-    BUFFER_HANDLE fixedHeader = BUFFER_new();
-    if (fixedHeader == NULL)
-    {
-        result = MU_FAILURE;
-    }
-    else if (BUFFER_pre_build(fixedHeader, index + 1) != 0)
-    {
-        BUFFER_delete(fixedHeader);
+        LogError("MQTT packet length %lu exceeds the maximum Remaining Length %lu", (unsigned long)packetLen, (unsigned long)MAX_SEND_SIZE);
         result = MU_FAILURE;
     }
     else
     {
-        uint8_t* iterator = BUFFER_u_char(fixedHeader);
-        *iterator = (uint8_t)packetType | flags;
-        iterator++;
-        (void)memcpy(iterator, remainSize, index);
+        // Calculate the length of packet; MAX_SEND_SIZE fits in the 4 bytes of remainSize.
+        do
+        {
+            uint8_t encode = packetLen % 128;
+            packetLen /= 128;
+            // if there are more data to encode, set the top bit of this byte
+            if (packetLen > 0)
+            {
+                encode |= NEXT_128_CHUNK;
+            }
+            remainSize[index++] = encode;
+        } while (packetLen > 0);
 
-        result = BUFFER_prepend(ctrlPacket, fixedHeader);
-        BUFFER_delete(fixedHeader);
+        BUFFER_HANDLE fixedHeader = BUFFER_new();
+        if (fixedHeader == NULL)
+        {
+            result = MU_FAILURE;
+        }
+        else if (BUFFER_pre_build(fixedHeader, index + 1) != 0)
+        {
+            BUFFER_delete(fixedHeader);
+            result = MU_FAILURE;
+        }
+        else
+        {
+            uint8_t* iterator = BUFFER_u_char(fixedHeader);
+            *iterator = (uint8_t)packetType | flags;
+            iterator++;
+            (void)memcpy(iterator, remainSize, index);
+
+            result = BUFFER_prepend(ctrlPacket, fixedHeader);
+            BUFFER_delete(fixedHeader);
+        }
     }
     return result;
 }
@@ -759,7 +769,7 @@ BUFFER_HANDLE mqtt_codec_publish(QOS_VALUE qosValue, bool duplicateMsg, bool ser
     {
         result = NULL;
     }
-    /* Codes_SRS_MQTT_CODEC_07_036: [mqtt_codec_publish shall return NULL if the buffLen variable is greater than the MAX_SEND_SIZE (0xFFFFFF7F).] */
+    /* Codes_SRS_MQTT_CODEC_07_036: [mqtt_codec_publish shall return NULL if the buffLen variable is greater than the MAX_SEND_SIZE (0x0FFFFFFF).] */
     else if (buffLen > MAX_SEND_SIZE)
     {
         /* Codes_SRS_MQTT_CODEC_07_006: [If any error is encountered then mqtt_codec_publish shall return NULL.] */
