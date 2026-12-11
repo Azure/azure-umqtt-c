@@ -81,7 +81,7 @@ static const STRING_HANDLE TEST_TRACE_STRING_HANDLE = (STRING_HANDLE)0x1124;
 #define TEST_CALL_CONTEXT       0x1235
 #define TEST_LIST_ITEM_HANDLE   0x1236
 #define FIXED_HEADER_SIZE       2
-#define OVER_MAX_SEND_SIZE      0xFFFFFF8F
+#define OVER_MAX_SEND_SIZE      0x10000000
 
 typedef struct TEST_COMPLETE_DATA_INSTANCE_TAG
 {
@@ -852,7 +852,7 @@ TEST_FUNCTION(mqtt_codec_publish_ack_pre_build_fail)
     ASSERT_IS_NULL(handle);
 }
 
-/* Codes_SRS_MQTT_CODEC_07_036: [mqtt_codec_publish shall return NULL if the buffLen variable is greater than the MAX_SEND_SIZE (0xFFFFFF7F).] */
+/* Codes_SRS_MQTT_CODEC_07_036: [mqtt_codec_publish shall return NULL if the buffLen variable is greater than the MAX_SEND_SIZE (0x0FFFFFFF).] */
 TEST_FUNCTION(mqtt_codec_publish_over_max_size_fail)
 {
     // arrange
@@ -863,6 +863,56 @@ TEST_FUNCTION(mqtt_codec_publish_over_max_size_fail)
     // assert
     ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
     ASSERT_IS_NULL(handle);
+
+    // cleanup
+    real_BUFFER_delete(handle);
+}
+
+/* Tests_SRS_MQTT_CODEC_07_038: [ If the Remaining Length of the packet is greater than MAX_SEND_SIZE (268435455) then constructFixedHeader shall fail without encoding it. ] */
+TEST_FUNCTION(mqtt_codec_publish_remaining_length_over_max_fails)
+{
+    // arrange
+    EXPECTED_CALL(BUFFER_new());
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_enlarge(IGNORED_ARG, IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_u_char(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG)).SetReturn(OVER_MAX_SEND_SIZE);
+    EXPECTED_CALL(BUFFER_delete(IGNORED_ARG));
+
+    // act
+    BUFFER_HANDLE handle = mqtt_codec_publish(DELIVER_AT_MOST_ONCE, false, false, TEST_PACKET_ID, TEST_TOPIC_NAME, NULL, 0, NULL);
+
+    // assert
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+    ASSERT_IS_NULL(handle);
+}
+
+/* Tests_SRS_MQTT_CODEC_07_038: [ If the Remaining Length of the packet is greater than MAX_SEND_SIZE (268435455) then constructFixedHeader shall fail without encoding it. ] */
+TEST_FUNCTION(mqtt_codec_publish_remaining_length_at_max_encodes_four_bytes)
+{
+    // arrange
+    const unsigned char EXPECTED_FIXED_HEADER[] = { 0x30, 0xFF, 0xFF, 0xFF, 0x7F };
+
+    EXPECTED_CALL(BUFFER_new());
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_enlarge(IGNORED_ARG, IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_u_char(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG)).SetReturn(OVER_MAX_SEND_SIZE - 1);
+    EXPECTED_CALL(BUFFER_new());
+    STRICT_EXPECTED_CALL(BUFFER_pre_build(IGNORED_ARG, sizeof(EXPECTED_FIXED_HEADER)));
+    EXPECTED_CALL(BUFFER_u_char(IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_prepend(IGNORED_ARG, IGNORED_ARG));
+    EXPECTED_CALL(BUFFER_delete(IGNORED_ARG));
+
+    // act
+    BUFFER_HANDLE handle = mqtt_codec_publish(DELIVER_AT_MOST_ONCE, false, false, TEST_PACKET_ID, TEST_TOPIC_NAME, NULL, 0, NULL);
+
+    // assert
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+    ASSERT_IS_NOT_NULL(handle);
+    ASSERT_ARE_EQUAL(int, 0, memcmp(real_BUFFER_u_char(handle), EXPECTED_FIXED_HEADER, sizeof(EXPECTED_FIXED_HEADER)));
 
     // cleanup
     real_BUFFER_delete(handle);
