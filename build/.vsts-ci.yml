@@ -23,10 +23,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Check Submodules'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       sudo apt-get update && sudo apt-get install -y \
       curl \
@@ -50,10 +47,7 @@ jobs:
   # See: https://github.com/ewertons/c-logging/tree/ewertons/x86-get-thread-stack-stub
   condition: false
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       call jenkins\windows_c.cmd
     displayName: 'Build'
@@ -69,10 +63,7 @@ jobs:
     vmImage: 'windows-2022'
   displayName: 'Windows x64'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - task: CodeQL3000Init@0
   - script: |
       call jenkins\windows_c_VsDevCmd.cmd x64 && call jenkins\windows_c.cmd --platform x64
@@ -88,10 +79,7 @@ jobs:
     vmImage: 'windows-2022'
   displayName: 'Windows Dynamic'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       call jenkins\windows_c_VsDevCmd.cmd && call jenkins\windows_c_build_as_dynamic.cmd
     displayName: 'Build'
@@ -104,10 +92,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Linux Ubuntu Clang'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
@@ -133,10 +118,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Linux Ubuntu 24.04'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
@@ -162,10 +144,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Linux Ubuntu with Options'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
@@ -188,10 +167,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'WolfSSL'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
@@ -217,10 +193,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Linux Debian (Buster)'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
@@ -287,10 +260,7 @@ jobs:
       done
     displayName: 'Repair Component Detection node runtime'
     condition: always()
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       ./jenkins/osx_gcc_openssl.sh
     displayName: 'Build'
@@ -349,10 +319,7 @@ jobs:
       done
     displayName: 'Repair Component Detection node runtime'
     condition: always()
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       curl --version
       export DYLD_LIBRARY_PATH="/usr/local/Cellar/curl/$(ls -b /usr/local/Cellar/curl 2>/dev/null | grep -e '[0-9\.]' | head -1)/lib"
@@ -374,10 +341,7 @@ jobs:
     vmImage: 'ubuntu-24.04'
   displayName: 'Raspberry Pi (Cross-compile only)'
   steps:
-  - script: git config --global core.longpaths true
-    displayName: 'Enable git longpaths'
-  - checkout: self
-    submodules: recursive
+  - template: templates/checkout_with_submodules.yml
   - script: |
       set -e
       sudo apt-get update
