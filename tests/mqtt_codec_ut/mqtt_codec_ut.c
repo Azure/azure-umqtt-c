@@ -250,6 +250,22 @@ static void setup_codec_connect_mocks(void)
 
 }
 
+/**
+ * @brief Asserts that mqtt_codec_connect encodes @p mqttOptions as exactly @p expected.
+ */
+static void assert_codec_connect_encodes(const MQTT_CLIENT_OPTIONS* mqttOptions, const unsigned char* expected, size_t expected_length)
+{
+    setup_codec_connect_mocks();
+
+    BUFFER_HANDLE handle = mqtt_codec_connect(mqttOptions, NULL);
+
+    ASSERT_IS_NOT_NULL(handle);
+    ASSERT_ARE_EQUAL(size_t, expected_length, BUFFER_length(handle));
+    ASSERT_ARE_EQUAL(int, 0, memcmp(real_BUFFER_u_char(handle), expected, expected_length));
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+    real_BUFFER_delete(handle);
+}
+
 static void PrintLogFunction(unsigned int options, char* format, ...)
 {
     (void)options;
@@ -519,6 +535,71 @@ TEST_FUNCTION(mqtt_codec_connect_Large_Data_succeeds)
 
     ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
     real_BUFFER_delete(handle);
+}
+
+/* Tests_SRS_MQTT_CODEC_07_039: [If the clientId of mqttOptions is NULL then mqtt_codec_connect shall encode an empty Client Identifier.] */
+TEST_FUNCTION(mqtt_codec_connect_NULL_clientId_with_username_password_encodes_empty_clientId)
+{
+    // arrange
+    MQTT_CLIENT_OPTIONS mqttOptions = { 0 };
+    SetupMqttLibOptions(&mqttOptions, NULL, NULL, NULL, "u", "p", 20, false, true, DELIVER_AT_MOST_ONCE);
+    const unsigned char CONNECT_VALUE[] = { 0x10, 0x12, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0xc2, 0x00, 0x14,
+        0x00, 0x00, 0x00, 0x01, 0x75, 0x00, 0x01, 0x70 };
+
+    // act, assert
+    assert_codec_connect_encodes(&mqttOptions, CONNECT_VALUE, sizeof(CONNECT_VALUE));
+}
+
+/* Tests_SRS_MQTT_CODEC_07_039: [If the clientId of mqttOptions is NULL then mqtt_codec_connect shall encode an empty Client Identifier.] */
+TEST_FUNCTION(mqtt_codec_connect_NULL_clientId_with_will_encodes_empty_clientId)
+{
+    // arrange
+    MQTT_CLIENT_OPTIONS mqttOptions = { 0 };
+    SetupMqttLibOptions(&mqttOptions, NULL, "m", "t", NULL, NULL, 20, false, true, DELIVER_AT_MOST_ONCE);
+    const unsigned char CONNECT_VALUE[] = { 0x10, 0x12, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x06, 0x00, 0x14,
+        0x00, 0x00, 0x00, 0x01, 0x74, 0x00, 0x01, 0x6d };
+
+    // act, assert
+    assert_codec_connect_encodes(&mqttOptions, CONNECT_VALUE, sizeof(CONNECT_VALUE));
+}
+
+/* Tests_SRS_MQTT_CODEC_07_039: [If the clientId of mqttOptions is NULL then mqtt_codec_connect shall encode an empty Client Identifier.] */
+TEST_FUNCTION(mqtt_codec_connect_NULL_clientId_only_encodes_empty_clientId)
+{
+    // arrange
+    MQTT_CLIENT_OPTIONS mqttOptions = { 0 };
+    SetupMqttLibOptions(&mqttOptions, NULL, NULL, NULL, NULL, NULL, 20, false, true, DELIVER_AT_MOST_ONCE);
+    const unsigned char CONNECT_VALUE[] = { 0x10, 0x0c, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x14,
+        0x00, 0x00 };
+
+    // act, assert
+    assert_codec_connect_encodes(&mqttOptions, CONNECT_VALUE, sizeof(CONNECT_VALUE));
+}
+
+/* Tests_SRS_MQTT_CODEC_07_040: [mqtt_codec_connect shall omit the will, username and password fields that are NULL or empty, and shall not count them in the packet length.] */
+TEST_FUNCTION(mqtt_codec_connect_empty_password_omits_password)
+{
+    // arrange
+    MQTT_CLIENT_OPTIONS mqttOptions = { 0 };
+    SetupMqttLibOptions(&mqttOptions, "cid", NULL, NULL, "u", "", 20, false, true, DELIVER_AT_MOST_ONCE);
+    const unsigned char CONNECT_VALUE[] = { 0x10, 0x12, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x82, 0x00, 0x14,
+        0x00, 0x03, 0x63, 0x69, 0x64, 0x00, 0x01, 0x75 };
+
+    // act, assert
+    assert_codec_connect_encodes(&mqttOptions, CONNECT_VALUE, sizeof(CONNECT_VALUE));
+}
+
+/* Tests_SRS_MQTT_CODEC_07_040: [mqtt_codec_connect shall omit the will, username and password fields that are NULL or empty, and shall not count them in the packet length.] */
+TEST_FUNCTION(mqtt_codec_connect_empty_username_and_will_omits_them)
+{
+    // arrange
+    MQTT_CLIENT_OPTIONS mqttOptions = { 0 };
+    SetupMqttLibOptions(&mqttOptions, "cid", "", "", "", NULL, 20, false, true, DELIVER_AT_MOST_ONCE);
+    const unsigned char CONNECT_VALUE[] = { 0x10, 0x0f, 0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x14,
+        0x00, 0x03, 0x63, 0x69, 0x64 };
+
+    // act, assert
+    assert_codec_connect_encodes(&mqttOptions, CONNECT_VALUE, sizeof(CONNECT_VALUE));
 }
 
 /* Tests_SRS_MQTT_CODEC_07_011: [On success mqtt_codec_disconnect shall construct a BUFFER_HANDLE that represents a MQTT DISCONNECT packet.] */

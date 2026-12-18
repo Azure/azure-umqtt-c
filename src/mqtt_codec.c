@@ -114,8 +114,11 @@ static void byteutil_writeUTF(uint8_t** buffer, const char* stringData, uint16_t
     if (buffer != NULL)
     {
         byteutil_writeInt(buffer, len);
-        (void)memcpy(*buffer, stringData, len);
-        *buffer += len;
+        if (len > 0)
+        {
+            (void)memcpy(*buffer, stringData, len);
+            *buffer += len;
+        }
     }
 }
 
@@ -400,28 +403,40 @@ static int constructConnPayload(BUFFER_HANDLE ctrlPacket, const MQTT_CLIENT_OPTI
 
     if (mqttOptions->clientId != NULL)
     {
-        spaceLen += 2;
         clientLen = strlen(mqttOptions->clientId);
     }
     if (mqttOptions->username != NULL)
     {
-        spaceLen += 2;
         usernameLen = strlen(mqttOptions->username);
     }
     if (mqttOptions->password != NULL)
     {
-        spaceLen += 2;
         passwordLen = strlen(mqttOptions->password);
     }
     if (mqttOptions->willMessage != NULL)
     {
-        spaceLen += 2;
         willMessageLen = strlen(mqttOptions->willMessage);
     }
     if (mqttOptions->willTopic != NULL)
     {
-        spaceLen += 2;
         willTopicLen = strlen(mqttOptions->willTopic);
+    }
+
+    // Count the 2-byte length prefix of each field written below, using the same conditions.
+    /* Codes_SRS_MQTT_CODEC_07_039: [If the clientId of mqttOptions is NULL then mqtt_codec_connect shall encode an empty Client Identifier.] */
+    /* Codes_SRS_MQTT_CODEC_07_040: [mqtt_codec_connect shall omit the will, username and password fields that are NULL or empty, and shall not count them in the packet length.] */
+    spaceLen = 2;
+    if (willMessageLen > 0 && willTopicLen > 0)
+    {
+        spaceLen += 4;
+    }
+    if (usernameLen > 0)
+    {
+        spaceLen += 2;
+    }
+    if (passwordLen > 0)
+    {
+        spaceLen += 2;
     }
 
     currLen = ctrlPacket == NULL ? 0 : BUFFER_length(ctrlPacket);
