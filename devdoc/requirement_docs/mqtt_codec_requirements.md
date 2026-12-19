@@ -49,6 +49,8 @@ extern BUFFER_HANDLE mqtt_codec_connect(const MQTTCLIENT_OPTIONS* mqttOptions);
 **SRS_MQTT_CODEC_07_008: [** If the parameters mqttOptions is NULL then mqtt_codec_connect shall return a null value. **]**  
 **SRS_MQTT_CODEC_07_009: [** mqtt_codec_connect shall construct a BUFFER_HANDLE that represents a MQTT CONNECT packet. **]**  
 **SRS_MQTT_CODEC_07_010: [** If any error is encountered then mqtt_codec_connect shall return NULL. **]**  
+**SRS_MQTT_CODEC_07_039: [** If the clientId of mqttOptions is NULL then mqtt_codec_connect shall encode an empty Client Identifier. **]**  
+**SRS_MQTT_CODEC_07_040: [** mqtt_codec_connect shall omit the will, username and password fields that are NULL or empty, and shall not count them in the packet length. **]**  
 
 ## mqtt_codec_disconnect
 ```
