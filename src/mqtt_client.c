@@ -730,7 +730,11 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
 {
     bool isDuplicateMsg = (flags & DUPLICATE_FLAG_MASK) ? true : false;
     bool isRetainMsg = (flags & RETAIN_FLAG_MASK) ? true : false;
-    QOS_VALUE qosValue = (flags == 0) ? DELIVER_AT_MOST_ONCE : (flags & QOS_LEAST_ONCE_FLAG_MASK) ? DELIVER_AT_LEAST_ONCE : DELIVER_EXACTLY_ONCE;
+    /* [MQTT-3.3.1.2]: the QoS level is bits 2-1 of the fixed header. DUP (bit 3) and RETAIN (bit 0)
+       are independent of it: a QoS 0 PUBLISH may legitimately carry RETAIN (that is how a server
+       delivers a retained message, [MQTT-3.3.1-8]) and reading those bits as part of the level
+       turns it into a QoS 2 delivery and eats the first two payload bytes as a packet identifier. */
+    QOS_VALUE qosValue = (QOS_VALUE)((flags & (QOS_LEAST_ONCE_FLAG_MASK | QOS_EXACTLY_ONCE_FLAG_MASK)) >> 1);
 
     uint8_t* iterator = initialPos;
     size_t numberOfBytesToBeRead = packetLength;
