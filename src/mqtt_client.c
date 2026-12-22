@@ -29,6 +29,10 @@
 #define TIME_MAX_BUFFER                 16
 #define DEFAULT_MAX_PING_RESPONSE_TIME  80  // % of time to send pings
 #define MAX_CLOSE_RETRIES               20
+/* Number of inbound QoS 2 deliveries whose PUBREL has not arrived yet. [MQTT-4.3.3-2] requires the
+   packet identifiers of those deliveries to be remembered so that a repeat PUBLISH is acknowledged
+   and not delivered a second time. */
+#define MAX_PENDING_INBOUND_QOS2        16
 
 #ifndef NO_LOGGING
 static const char* const TRUE_CONST = "true";
@@ -104,6 +108,9 @@ typedef struct MQTT_CLIENT_TAG
 
     tickcounter_ms_t timeSincePing;
     uint16_t maxPingRespTime;
+
+    uint16_t pending_inbound_qos2[MAX_PENDING_INBOUND_QOS2];
+    size_t pending_inbound_qos2_count;
 } MQTT_CLIENT;
 
 static bool is_trace_enabled(MQTT_CLIENT* mqtt_client)
@@ -675,6 +682,48 @@ static int cloneMqttOptions(MQTT_CLIENT* mqtt_client, const MQTT_CLIENT_OPTIONS*
     return result;
 }
 
+static bool is_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
+{
+    size_t i;
+    for (i = 0; i < mqtt_client->pending_inbound_qos2_count; i++)
+    {
+        if (mqtt_client->pending_inbound_qos2[i] == packetId)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
+{
+    if (mqtt_client->pending_inbound_qos2_count == MAX_PENDING_INBOUND_QOS2)
+    {
+        /* A peer that never sends PUBREL must not grow this without bound; forget the oldest
+           delivery instead of allocating. Losing an entry only costs a possible duplicate. */
+        LogError("Too many unsettled inbound QoS 2 deliveries, forgetting packet id %"PRIu16, mqtt_client->pending_inbound_qos2[0]);
+        (void)memmove(&mqtt_client->pending_inbound_qos2[0], &mqtt_client->pending_inbound_qos2[1], (MAX_PENDING_INBOUND_QOS2 - 1) * sizeof(uint16_t));
+        mqtt_client->pending_inbound_qos2_count--;
+    }
+
+    mqtt_client->pending_inbound_qos2[mqtt_client->pending_inbound_qos2_count] = packetId;
+    mqtt_client->pending_inbound_qos2_count++;
+}
+
+static void remove_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
+{
+    size_t i;
+    for (i = 0; i < mqtt_client->pending_inbound_qos2_count; i++)
+    {
+        if (mqtt_client->pending_inbound_qos2[i] == packetId)
+        {
+            (void)memmove(&mqtt_client->pending_inbound_qos2[i], &mqtt_client->pending_inbound_qos2[i + 1], (mqtt_client->pending_inbound_qos2_count - i - 1) * sizeof(uint16_t));
+            mqtt_client->pending_inbound_qos2_count--;
+            break;
+        }
+    }
+}
+
 static void SendMessageAck(MQTT_CLIENT* mqtt_client, uint16_t packetId, QOS_VALUE qosValue)
 {
     CONTROL_PACKET_TYPE response_packet_type = UNKNOWN_TYPE;
@@ -773,6 +822,14 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
             LogError("Publish MSG: packetId=0, invalid");
             set_error_callback(mqtt_client, MQTT_CLIENT_PARSE_ERROR);
         }
+        else if ((qosValue == DELIVER_EXACTLY_ONCE) && (is_inbound_qos2_pending(mqtt_client, packetId)))
+        {
+            /* [MQTT-4.3.3-2]: until the PUBREL for this Packet Identifier has arrived, a repeat
+               PUBLISH is acknowledged with PUBREC and MUST NOT be delivered to the application a
+               second time. A redelivery after a reconnect is normal traffic, so this is not an error. */
+            LogInfo("Publish MSG: duplicate QoS 2 delivery for packet id %"PRIu16 ", acknowledging without delivering", packetId);
+            SendMessageAck(mqtt_client, packetId, qosValue);
+        }
         else
         {
             numberOfBytesToBeRead = packetLength - (iterator - initialPos);
@@ -791,6 +848,14 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
             }
             else
             {
+                if (qosValue == DELIVER_EXACTLY_ONCE)
+                {
+                    /* [MQTT-4.3.3-2]: remember the Packet Identifier until PUBREL arrives, so that a
+                       repeat PUBLISH is acknowledged and not delivered a second time. Recorded only
+                       once the message exists, so a failed allocation does not swallow the retry. */
+                    add_inbound_qos2_pending(mqtt_client, packetId);
+                }
+
 #ifndef NO_LOGGING
                 if (is_trace_enabled(mqtt_client))
                 {
@@ -915,6 +980,12 @@ static void recvCompleteCallback(void* context, CONTROL_PACKET_TYPE packet, int 
 #endif
                     BUFFER_HANDLE pubRel = NULL;
                     mqtt_client->fnOperationCallback(mqtt_client, action, (void*)&publish_ack, mqtt_client->ctx);
+                    if (packet == PUBREL_TYPE)
+                    {
+                        /* The inbound QoS 2 delivery this Packet Identifier belonged to is complete. */
+                        remove_inbound_qos2_pending(mqtt_client, publish_ack.packetId);
+                    }
+
                     if (packet == PUBREC_TYPE)
                     {
                         pubRel = mqtt_codec_publishRelease(publish_ack.packetId);
