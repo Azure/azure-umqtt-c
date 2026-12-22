@@ -2401,6 +2401,36 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_after_pubrel
     mqtt_client_deinit(mqttHandle);
 }
 
+/* A PUBLISH whose Remaining Length cannot hold the Topic Name length, a non-empty Topic Name and the
+   Packet Identifier (when the QoS level requires one) is malformed and is reported as a protocol error
+   before any of it is parsed. */
+TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_too_short_for_variable_header_fails)
+{
+    // arrange
+    unsigned char PUBLISH_RESP[] = { 0x00 };
+    size_t length = sizeof(PUBLISH_RESP) / sizeof(PUBLISH_RESP[0]);
+    uint8_t flag = 0x01;
+
+    MQTT_CLIENT_HANDLE mqttHandle = mqtt_client_init(TestRecvCallback, TestOpCallback, (void*)&PUBLISH_RESP, TestErrorCallback, NULL);
+    umock_c_reset_all_calls();
+
+    BUFFER_HANDLE publish_handle = TEST_BUFFER_HANDLE;
+    STRICT_EXPECTED_CALL(BUFFER_length(TEST_BUFFER_HANDLE)).SetReturn(length);
+    STRICT_EXPECTED_CALL(BUFFER_u_char(TEST_BUFFER_HANDLE)).SetReturn(PUBLISH_RESP);
+
+    // act
+    g_packetComplete(mqttHandle, PUBLISH_TYPE, flag, publish_handle);
+
+    // assert
+    ASSERT_IS_FALSE(g_msgRecvCallbackInvoked);
+    ASSERT_IS_TRUE(g_errorCallbackInvoked);
+    ASSERT_ARE_EQUAL(int, MQTT_CLIENT_PARSE_ERROR, g_lastErrorType);
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // cleanup
+    mqtt_client_deinit(mqttHandle);
+}
+
 /*Test_SRS_MQTT_CLIENT_07_029: [If the actionResult parameter are of types PUBACK_TYPE, PUBREC_TYPE, PUBREL_TYPE or PUBCOMP_TYPE then the msgInfo value shall be a PUBLISH_ACK structure.]*/
 TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_succeeds)
 {
@@ -2923,7 +2953,7 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_invalid_topic_name_length
 TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_too_short_packetID_fails)
 {
     // arrange
-    unsigned char PUBLISH_RESP[] = { 0x00, 0x01, 0x0A, 0x00 }; // PacketId needed to be 2 bytes, but only 1 (after 0x0A) is supplied.
+    unsigned char PUBLISH_RESP[] = { 0x00, 0x01, 0x0A, 0x00 }; // PacketId needs 2 bytes, only 1 (after 0x0A) is supplied, so the packet is rejected before the topic name is read.
     size_t length = sizeof(PUBLISH_RESP) / sizeof(PUBLISH_RESP[0]);
 
     uint8_t flag = 0x0d;
@@ -2934,9 +2964,6 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_too_short_packetID_fails)
     BUFFER_HANDLE publish_handle = TEST_BUFFER_HANDLE;
     STRICT_EXPECTED_CALL(BUFFER_length(TEST_BUFFER_HANDLE)).SetReturn(length);
     STRICT_EXPECTED_CALL(BUFFER_u_char(TEST_BUFFER_HANDLE)).SetReturn(PUBLISH_RESP);
-    STRICT_EXPECTED_CALL(gballoc_malloc(IGNORED_ARG));
-    STRICT_EXPECTED_CALL(gballoc_free(IGNORED_ARG));
-
 
     // act
     g_packetComplete(mqttHandle, PUBLISH_TYPE, flag, publish_handle);
