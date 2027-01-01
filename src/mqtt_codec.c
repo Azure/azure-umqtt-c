@@ -1152,6 +1152,17 @@ int mqtt_codec_bytesReceived(MQTTCODEC_HANDLE handle, const unsigned char* buffe
                             break;
 
                         case PUBLISH_TYPE:
+                            /* [MQTT-3.3.1-4]: a PUBLISH Packet MUST NOT have both QoS bits set to 1.
+                               The DUP flag (bit 3) and the RETAIN flag (bit 0) are independent of the
+                               QoS level and may be set in any combination for QoS 0, 1 and 2. */
+                            if ((codec_Data->headerFlags & (PUBLISH_QOS_EXACTLY_ONCE | PUBLISH_QOS_AT_LEAST_ONCE)) ==
+                                (PUBLISH_QOS_EXACTLY_ONCE | PUBLISH_QOS_AT_LEAST_ONCE))
+                            {
+                                codec_Data->currPacket = PACKET_TYPE_ERROR;
+                                result = MU_FAILURE;
+                            }
+                            break;
+
                         case CONTROL_PACKET_TYPE_INVALID: 
                         case PACKET_TYPE_ERROR:
                         case UNKNOWN_TYPE:

@@ -1947,7 +1947,7 @@ TEST_FUNCTION(mqtt_codec_bytesReceived_publish_succeed)
     g_curr_packet_type = PUBLISH_TYPE;
 
     //                            1    2     3     4     T     o     p     i     c     10    11    d     a     t     a     sp    M     s     g
-    unsigned char PUBLISH[] = { 0x3F, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
+    unsigned char PUBLISH[] = { 0x3B, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
     size_t length = sizeof(PUBLISH) / sizeof(PUBLISH[0]);
     TEST_COMPLETE_DATA_INSTANCE testData = { 0 };
     testData.dataHeader = PUBLISH + FIXED_HEADER_SIZE;
@@ -1990,7 +1990,7 @@ TEST_FUNCTION(mqtt_codec_bytesReceived_publish_full_succeed)
     g_curr_packet_type = PUBLISH_TYPE;
 
     //                            1    2     3     4     T     o     p     i     c     10    11    d     a     t     a     sp    M     s     g
-    unsigned char PUBLISH[] = { 0x3F, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
+    unsigned char PUBLISH[] = { 0x3B, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
     size_t length = sizeof(PUBLISH) / sizeof(PUBLISH[0]);
 
     TEST_COMPLETE_DATA_INSTANCE testData = { 0 };
@@ -2031,7 +2031,7 @@ TEST_FUNCTION(mqtt_codec_bytesReceived_publish_second_succeed)
 
     //                            1    2     3     4     T     o     p     i     c     10    11    d     a     t     a     sp    M     s     g
     unsigned char PUBLISH[] = { 0x30, 0x1e, 0x00, 0x04, 0x6d, 0x73, 0x67, 0x41, 0x00, 0x16, 0x54, 0x68, 0x69, 0x73, 0x20, 0x69, 0x73, 0x20, 0x74, 0x68, 0x65, 0x20, 0x61, 0x70, 0x70, 0x20, 0x6d, 0x73, 0x67, 0x20, 0x41, 0x2e };
-    //unsigned char PUBLISH[] = { 0x3F, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
+    //unsigned char PUBLISH[] = { 0x3B, 0x11, 0x00, 0x06, 0x54, 0x6f, 0x70, 0x69, 0x63, 0x12, 0x34, 0x64, 0x61, 0x74, 0x61, 0x20, 0x4d, 0x73, 0x67 };
     size_t length = sizeof(PUBLISH) / sizeof(PUBLISH[0]);
     TEST_COMPLETE_DATA_INSTANCE testData = { 0 };
     testData.dataHeader = PUBLISH + FIXED_HEADER_SIZE;
@@ -2247,6 +2247,73 @@ TEST_FUNCTION(mqtt_codec_bytesReceived_invalid_header_flags1_fails)
 
     // assert
     ASSERT_ARE_NOT_EQUAL(int, result, 0);
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // cleanup
+    mqtt_codec_destroy(handle);
+}
+
+/* [MQTT-3.3.1-4]: a PUBLISH Packet MUST NOT have both QoS bits set to 1. If a Server or Client
+   receives a PUBLISH Packet which has both QoS bits set to 1 it MUST close the Network Connection. */
+TEST_FUNCTION(mqtt_codec_bytesReceived_publish_qos3_fails)
+{
+    // arrange
+    int result;
+
+    unsigned char PUBLISH_QOS3_PACKET[] = { PUBLISH_TYPE | 0x06, 0x04, 0x00, 0x01, 0x74, 0x41 };
+    size_t length = sizeof(PUBLISH_QOS3_PACKET) / sizeof(PUBLISH_QOS3_PACKET[0]);
+
+    TEST_COMPLETE_DATA_INSTANCE testData = { 0 };
+    testData.dataHeader = PUBLISH_QOS3_PACKET + FIXED_HEADER_SIZE;
+    testData.Length = 4;
+    MQTTCODEC_HANDLE handle = mqtt_codec_create(TestOnCompleteCallback, &testData);
+
+    umock_c_reset_all_calls();
+
+    // act
+    result = mqtt_codec_bytesReceived(handle, PUBLISH_QOS3_PACKET, length);
+
+    // assert
+    ASSERT_ARE_NOT_EQUAL(int, result, 0);
+    ASSERT_IS_FALSE(g_callbackInvoked);
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // cleanup
+    mqtt_codec_destroy(handle);
+}
+
+/* [MQTT-3.3.1-8]: the server sets RETAIN when it sends a message as a result of a subscription, at any
+   QoS level, so a retained QoS 0 PUBLISH is ordinary traffic and must decode. */
+TEST_FUNCTION(mqtt_codec_bytesReceived_publish_retained_qos0_succeeds)
+{
+    // arrange
+    int result;
+
+    unsigned char PUBLISH_RETAINED_PACKET[] = { PUBLISH_TYPE | 0x01, 0x04, 0x00, 0x01, 0x74, 0x41 };
+    size_t length = sizeof(PUBLISH_RETAINED_PACKET) / sizeof(PUBLISH_RETAINED_PACKET[0]);
+
+    TEST_COMPLETE_DATA_INSTANCE testData = { 0 };
+    testData.dataHeader = PUBLISH_RETAINED_PACKET + FIXED_HEADER_SIZE;
+    testData.Length = 4;
+    MQTTCODEC_HANDLE handle = mqtt_codec_create(TestOnCompleteCallback, &testData);
+
+    umock_c_reset_all_calls();
+
+    EXPECTED_CALL(BUFFER_new());
+    EXPECTED_CALL(BUFFER_pre_build(IGNORED_ARG, IGNORED_ARG));
+    for (size_t index = 0; index < testData.Length; index++)
+    {
+        EXPECTED_CALL(BUFFER_u_char(IGNORED_ARG));
+        EXPECTED_CALL(BUFFER_length(IGNORED_ARG));
+    }
+    EXPECTED_CALL(BUFFER_delete(IGNORED_ARG));
+
+    // act
+    result = mqtt_codec_bytesReceived(handle, PUBLISH_RETAINED_PACKET, length);
+
+    // assert
+    ASSERT_ARE_EQUAL(int, result, 0);
+    ASSERT_IS_TRUE(g_callbackInvoked);
     ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
 
     // cleanup

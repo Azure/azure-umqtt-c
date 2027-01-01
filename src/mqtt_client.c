@@ -730,11 +730,29 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
 {
     bool isDuplicateMsg = (flags & DUPLICATE_FLAG_MASK) ? true : false;
     bool isRetainMsg = (flags & RETAIN_FLAG_MASK) ? true : false;
-    QOS_VALUE qosValue = (flags == 0) ? DELIVER_AT_MOST_ONCE : (flags & QOS_LEAST_ONCE_FLAG_MASK) ? DELIVER_AT_LEAST_ONCE : DELIVER_EXACTLY_ONCE;
+    /* [MQTT-3.3.1.2]: the QoS level is bits 2-1 of the fixed header. DUP (bit 3) and RETAIN (bit 0)
+       are independent of it: a QoS 0 PUBLISH may legitimately carry RETAIN (that is how a server
+       delivers a retained message, [MQTT-3.3.1-8]) and reading those bits as part of the level
+       turns it into a QoS 2 delivery and eats the first two payload bytes as a packet identifier. */
+    QOS_VALUE qosValue = (QOS_VALUE)((flags & (QOS_LEAST_ONCE_FLAG_MASK | QOS_EXACTLY_ONCE_FLAG_MASK)) >> 1);
 
     uint8_t* iterator = initialPos;
     size_t numberOfBytesToBeRead = packetLength;
     size_t lengthOfTopicName = numberOfBytesToBeRead;
+    size_t variableHeaderSize = 2 + ((qosValue == DELIVER_AT_MOST_ONCE) ? 0 : 2);
+
+    if ((packetLength < variableHeaderSize) ||
+        ((((size_t)initialPos[0] << 8) | initialPos[1]) == 0) ||
+        ((((size_t)initialPos[0] << 8) | initialPos[1]) + variableHeaderSize > packetLength))
+    {
+        /* The Remaining Length cannot hold the Topic Name length, a non-empty Topic Name and the
+           Packet Identifier when the QoS level requires one: the packet is malformed (section 2.2.3,
+           3.3.2), which is a protocol error rather than a message to drop silently. */
+        LogError("Publish MSG: remaining length %lu is too short for the variable header", (unsigned long)packetLength);
+        set_error_callback(mqtt_client, MQTT_CLIENT_PARSE_ERROR);
+        return;
+    }
+
     char* topicName = byteutil_readUTF(&iterator, &lengthOfTopicName);
     if (topicName == NULL)
     {
