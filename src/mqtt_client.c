@@ -85,6 +85,16 @@ const char* MU_CONTROL_PACKET_TYPE_ToString(CONTROL_PACKET_TYPE value)
 #define MQTT_FLAGS_LOG_TRACE           0x0001
 #define MQTT_FLAGS_RAW_TRACE           0x0002
 
+/* One inbound QoS 2 delivery that has been handed to the application and whose PUBREL has not
+   arrived yet. The acknowledgement option is kept with the identifier because a repeat PUBLISH
+   has to be answered the same way the first delivery was: when the application asked to
+   acknowledge after processing, the library must not send the PUBREC on its behalf. */
+typedef struct PENDING_INBOUND_QOS2_TAG
+{
+    uint16_t packetId;
+    MQTT_CLIENT_ACK_OPTION ackOption;
+} PENDING_INBOUND_QOS2;
+
 typedef struct MQTT_CLIENT_TAG
 {
     XIO_HANDLE xioHandle;
@@ -109,7 +119,7 @@ typedef struct MQTT_CLIENT_TAG
     tickcounter_ms_t timeSincePing;
     uint16_t maxPingRespTime;
 
-    uint16_t pending_inbound_qos2[MAX_PENDING_INBOUND_QOS2];
+    PENDING_INBOUND_QOS2 pending_inbound_qos2[MAX_PENDING_INBOUND_QOS2];
     size_t pending_inbound_qos2_count;
 } MQTT_CLIENT;
 
@@ -682,31 +692,41 @@ static int cloneMqttOptions(MQTT_CLIENT* mqtt_client, const MQTT_CLIENT_OPTIONS*
     return result;
 }
 
-static bool is_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
+static PENDING_INBOUND_QOS2* find_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
 {
     size_t i;
     for (i = 0; i < mqtt_client->pending_inbound_qos2_count; i++)
     {
-        if (mqtt_client->pending_inbound_qos2[i] == packetId)
+        if (mqtt_client->pending_inbound_qos2[i].packetId == packetId)
         {
-            return true;
+            return &mqtt_client->pending_inbound_qos2[i];
         }
     }
-    return false;
+    return NULL;
 }
 
-static void add_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId)
+static void set_inbound_qos2_ack_option(MQTT_CLIENT* mqtt_client, uint16_t packetId, MQTT_CLIENT_ACK_OPTION ackOption)
+{
+    PENDING_INBOUND_QOS2* pending = find_inbound_qos2_pending(mqtt_client, packetId);
+    if (pending != NULL)
+    {
+        pending->ackOption = ackOption;
+    }
+}
+
+static void add_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packetId, MQTT_CLIENT_ACK_OPTION ackOption)
 {
     if (mqtt_client->pending_inbound_qos2_count == MAX_PENDING_INBOUND_QOS2)
     {
         /* A peer that never sends PUBREL must not grow this without bound; forget the oldest
            delivery instead of allocating. Losing an entry only costs a possible duplicate. */
-        LogError("Too many unsettled inbound QoS 2 deliveries, forgetting packet id %"PRIu16, mqtt_client->pending_inbound_qos2[0]);
-        (void)memmove(&mqtt_client->pending_inbound_qos2[0], &mqtt_client->pending_inbound_qos2[1], (MAX_PENDING_INBOUND_QOS2 - 1) * sizeof(uint16_t));
+        LogError("Too many unsettled inbound QoS 2 deliveries, forgetting packet id %"PRIu16, mqtt_client->pending_inbound_qos2[0].packetId);
+        (void)memmove(&mqtt_client->pending_inbound_qos2[0], &mqtt_client->pending_inbound_qos2[1], (MAX_PENDING_INBOUND_QOS2 - 1) * sizeof(PENDING_INBOUND_QOS2));
         mqtt_client->pending_inbound_qos2_count--;
     }
 
-    mqtt_client->pending_inbound_qos2[mqtt_client->pending_inbound_qos2_count] = packetId;
+    mqtt_client->pending_inbound_qos2[mqtt_client->pending_inbound_qos2_count].packetId = packetId;
+    mqtt_client->pending_inbound_qos2[mqtt_client->pending_inbound_qos2_count].ackOption = ackOption;
     mqtt_client->pending_inbound_qos2_count++;
 }
 
@@ -715,9 +735,9 @@ static void remove_inbound_qos2_pending(MQTT_CLIENT* mqtt_client, uint16_t packe
     size_t i;
     for (i = 0; i < mqtt_client->pending_inbound_qos2_count; i++)
     {
-        if (mqtt_client->pending_inbound_qos2[i] == packetId)
+        if (mqtt_client->pending_inbound_qos2[i].packetId == packetId)
         {
-            (void)memmove(&mqtt_client->pending_inbound_qos2[i], &mqtt_client->pending_inbound_qos2[i + 1], (mqtt_client->pending_inbound_qos2_count - i - 1) * sizeof(uint16_t));
+            (void)memmove(&mqtt_client->pending_inbound_qos2[i], &mqtt_client->pending_inbound_qos2[i + 1], (mqtt_client->pending_inbound_qos2_count - i - 1) * sizeof(PENDING_INBOUND_QOS2));
             mqtt_client->pending_inbound_qos2_count--;
             break;
         }
@@ -836,13 +856,22 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
             LogError("Publish MSG: packetId=0, invalid");
             set_error_callback(mqtt_client, MQTT_CLIENT_PARSE_ERROR);
         }
-        else if ((qosValue == DELIVER_EXACTLY_ONCE) && (is_inbound_qos2_pending(mqtt_client, packetId)))
+        else if ((qosValue == DELIVER_EXACTLY_ONCE) && (find_inbound_qos2_pending(mqtt_client, packetId) != NULL))
         {
             /* [MQTT-4.3.3-2]: until the PUBREL for this Packet Identifier has arrived, a repeat
                PUBLISH is acknowledged with PUBREC and MUST NOT be delivered to the application a
-               second time. A redelivery after a reconnect is normal traffic, so this is not an error. */
-            LogInfo("Publish MSG: duplicate QoS 2 delivery for packet id %"PRIu16 ", acknowledging without delivering", packetId);
-            SendMessageAck(mqtt_client, packetId, qosValue);
+               second time. A redelivery after a reconnect is normal traffic, so this is not an error.
+
+               The acknowledgement is sent here only when the first delivery was acknowledged
+               synchronously. If the application asked to acknowledge after processing, the PUBREC
+               for the duplicate is left to that same application call: sending it here would
+               acknowledge the delivery before the application has finished with the first copy. */
+            PENDING_INBOUND_QOS2* pending = find_inbound_qos2_pending(mqtt_client, packetId);
+            LogInfo("Publish MSG: duplicate QoS 2 delivery for packet id %"PRIu16 ", not delivering again", packetId);
+            if (pending->ackOption == MQTT_CLIENT_ACK_SYNC)
+            {
+                SendMessageAck(mqtt_client, packetId, qosValue);
+            }
         }
         else
         {
@@ -867,7 +896,7 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
                     /* [MQTT-4.3.3-2]: remember the Packet Identifier until PUBREL arrives, so that a
                        repeat PUBLISH is acknowledged and not delivered a second time. Recorded only
                        once the message exists, so a failed allocation does not swallow the retry. */
-                    add_inbound_qos2_pending(mqtt_client, packetId);
+                    add_inbound_qos2_pending(mqtt_client, packetId, MQTT_CLIENT_ACK_SYNC);
                 }
 
 #ifndef NO_LOGGING
@@ -878,6 +907,13 @@ static void ProcessPublishMessage(MQTT_CLIENT* mqtt_client, uint8_t* initialPos,
                 }
 #endif
                 MQTT_CLIENT_ACK_OPTION ack_option = mqtt_client->fnMessageRecv(msgHandle, mqtt_client->ctx);
+
+                if (qosValue == DELIVER_EXACTLY_ONCE)
+                {
+                    /* Record how this delivery is being acknowledged, so a repeat PUBLISH is
+                       answered the same way instead of being acknowledged ahead of the application. */
+                    set_inbound_qos2_ack_option(mqtt_client, packetId, ack_option);
+                }
 
                 if (ack_option == MQTT_CLIENT_ACK_SYNC)
                 {

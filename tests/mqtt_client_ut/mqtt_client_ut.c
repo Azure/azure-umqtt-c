@@ -561,6 +561,14 @@ static MQTT_CLIENT_ACK_OPTION TestRecvCallback(MQTT_MESSAGE_HANDLE msgHandle, vo
     return MQTT_CLIENT_ACK_SYNC;
 }
 
+static MQTT_CLIENT_ACK_OPTION TestRecvCallbackAckAsync(MQTT_MESSAGE_HANDLE msgHandle, void* context)
+{
+    (void)msgHandle;
+    (void)context;
+    g_msgRecvCallbackInvoked = true;
+    return MQTT_CLIENT_ACK_ASYNC;
+}
+
 static void TestOpCallback(MQTT_CLIENT_HANDLE handle, MQTT_CLIENT_EVENT_RESULT actionResult, const void* msgInfo, void* context)
 {
     (void)handle;
@@ -2354,6 +2362,70 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_duplicate_no
     mqtt_client_deinit(mqttHandle);
 }
 
+/* A repeat PUBLISH must not acknowledge the delivery on the library's behalf when the application
+   asked to acknowledge after processing. Otherwise the PUBREC goes out while the application is
+   still holding the first copy, and the sender is free to drop the message. */
+TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_duplicate_not_acked_before_application_acks)
+{
+    // arrange
+    unsigned char PUBLISH_RESP[] = { 0x00, 0x0a, 0x74, 0x6f, 0x70, 0x69, 0x63, 0x20, 0x4e, 0x61, 0x6d, 0x65, 0x12, 0x34, \
+        0x4d, 0x65, 0x73, 0x73, 0x61, 0x67, 0x65, 0x20, 0x74, 0x6f, 0x20, 0x73, 0x65, 0x6e, 0x64 };
+    size_t length = sizeof(PUBLISH_RESP) / sizeof(PUBLISH_RESP[0]);
+    uint8_t flag = 0x0d;
+    MQTT_CLIENT_HANDLE mqttHandle = mqtt_client_init(TestRecvCallbackAckAsync, TestOpCallback, NULL, TestErrorCallback, NULL);
+    umock_c_reset_all_calls();
+    BUFFER_HANDLE publish_handle = TEST_BUFFER_HANDLE;
+
+    STRICT_EXPECTED_CALL(BUFFER_length(TEST_BUFFER_HANDLE)).SetReturn(length);
+    STRICT_EXPECTED_CALL(BUFFER_u_char(TEST_BUFFER_HANDLE)).SetReturn(PUBLISH_RESP);
+    EXPECTED_CALL(gballoc_malloc(IGNORED_ARG));
+    STRICT_EXPECTED_CALL(mqttmessage_create_in_place(TEST_PACKET_ID, IGNORED_ARG, DELIVER_EXACTLY_ONCE, IGNORED_ARG, TEST_APP_PAYLOAD.length));
+    STRICT_EXPECTED_CALL(mqttmessage_setIsDuplicateMsg(IGNORED_ARG, true));
+    STRICT_EXPECTED_CALL(mqttmessage_setIsRetained(IGNORED_ARG, true));
+    STRICT_EXPECTED_CALL(mqttmessage_destroy(IGNORED_ARG));
+    EXPECTED_CALL(gballoc_free(IGNORED_ARG));
+
+    // act: the first delivery, which the application acknowledges later
+    g_packetComplete(mqttHandle, PUBLISH_TYPE, flag, publish_handle);
+
+    // assert: delivered once, and no PUBREC yet
+    ASSERT_IS_TRUE(g_msgRecvCallbackInvoked);
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // arrange: the same PUBLISH arrives again before the PUBREL
+    umock_c_reset_all_calls();
+    g_msgRecvCallbackInvoked = false;
+    STRICT_EXPECTED_CALL(BUFFER_length(TEST_BUFFER_HANDLE)).SetReturn(length);
+    STRICT_EXPECTED_CALL(BUFFER_u_char(TEST_BUFFER_HANDLE)).SetReturn(PUBLISH_RESP);
+    EXPECTED_CALL(gballoc_malloc(IGNORED_ARG));
+    EXPECTED_CALL(gballoc_free(IGNORED_ARG));
+
+    // act
+    g_packetComplete(mqttHandle, PUBLISH_TYPE, flag, publish_handle);
+
+    // assert: not delivered again, and no PUBREC is sent for it
+    ASSERT_IS_FALSE(g_msgRecvCallbackInvoked);
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // arrange: the application acknowledges after processing
+    umock_c_reset_all_calls();
+    STRICT_EXPECTED_CALL(mqtt_codec_publishReceived(TEST_PACKET_ID));
+    EXPECTED_CALL(BUFFER_length(IGNORED_ARG)).SetReturn(length);
+    EXPECTED_CALL(BUFFER_u_char(IGNORED_ARG)).SetReturn(PUBLISH_RESP);
+    EXPECTED_CALL(xio_send(IGNORED_ARG, IGNORED_ARG, IGNORED_ARG, IGNORED_ARG, IGNORED_ARG));
+    STRICT_EXPECTED_CALL(tickcounter_get_current_ms(TEST_COUNTER_HANDLE, IGNORED_ARG)).IgnoreArgument(2);
+    EXPECTED_CALL(BUFFER_delete(IGNORED_ARG));
+
+    // act
+    ASSERT_ARE_EQUAL(int, 0, mqtt_client_send_message_response(mqttHandle, TEST_PACKET_ID, DELIVER_EXACTLY_ONCE));
+
+    // assert: exactly one PUBREC went out
+    ASSERT_ARE_EQUAL(char_ptr, umock_c_get_expected_calls(), umock_c_get_actual_calls());
+
+    // cleanup
+    mqtt_client_deinit(mqttHandle);
+}
+
 /* [MQTT-4.3.3-2] stops applying once PUBREL arrives: the Packet Identifier is free again and a later
    PUBLISH that reuses it is a new delivery. */
 TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_after_pubrel_delivered_again)
@@ -2365,7 +2437,16 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_after_pubrel
     uint8_t flag = 0x0d;
     unsigned char PUBREL[] = { 0x12, 0x34 };
 
-    MQTT_CLIENT_HANDLE mqttHandle = mqtt_client_init(TestRecvCallback, TestOpCallback, (void*)&PUBLISH_RESP, TestErrorCallback, NULL);
+    /* The PUBREL reaches the operation callback, which reads its context as a
+       TEST_COMPLETE_DATA_INSTANCE: give it one that carries the expected action and packet id,
+       instead of the raw publish bytes the other tests use for a callback that never fires. */
+    PUBLISH_ACK expected_pubrel_ack = { 0 };
+    TEST_COMPLETE_DATA_INSTANCE testData;
+    expected_pubrel_ack.packetId = TEST_PACKET_ID;
+    testData.actionResult = MQTT_CLIENT_ON_PUBLISH_REL;
+    testData.msgInfo = &expected_pubrel_ack;
+
+    MQTT_CLIENT_HANDLE mqttHandle = mqtt_client_init(TestRecvCallback, TestOpCallback, (void*)&testData, TestErrorCallback, NULL);
     umock_c_reset_all_calls();
 
     BUFFER_HANDLE publish_handle = TEST_BUFFER_HANDLE;
@@ -2383,7 +2464,9 @@ TEST_FUNCTION(mqtt_client_recvCompleteCallback_PUBLISH_EXACTLY_ONCE_after_pubrel
     EXPECTED_CALL(xio_send(IGNORED_ARG, IGNORED_ARG, IGNORED_ARG, IGNORED_ARG, IGNORED_ARG));
     STRICT_EXPECTED_CALL(tickcounter_get_current_ms(TEST_COUNTER_HANDLE, IGNORED_ARG)).IgnoreArgument(2);
     EXPECTED_CALL(BUFFER_delete(IGNORED_ARG));
+    g_operationCallbackInvoked = false;
     g_packetComplete(mqttHandle, PUBREL_TYPE, 0x02, TEST_BUFFER_HANDLE);
+    ASSERT_IS_TRUE(g_operationCallbackInvoked);
 
     // the Packet Identifier is free again, so the same PUBLISH is delivered once more
     umock_c_reset_all_calls();
